@@ -88,21 +88,6 @@ workflows:
           perl -pi -e 's#android:label="[^"]*"#android:label="BTP MANAGER"#' "$MANIFEST"
           grep -q "android.permission.INTERNET" "$MANIFEST" || { echo "ERREUR : permission INTERNET non ajoutée"; exit 1; }
 
-      - name: Désactiver le lint vital des plugins (bug lint JDK)
-        script: |
-          # Le lint Android plante dans image_picker_android (NoSuchMethodError List.removeLast).
-          # Un init script Gradle global s'applique aussi aux plugins.
-          mkdir -p "$HOME/.gradle/init.d"
-          printf '%s\n' \
-            'allprojects {' \
-            '  tasks.configureEach { t ->' \
-            '    if (t.name.startsWith("lintVital") || t.name.startsWith("lintAnalyze") || t.name.startsWith("lintReport")) {' \
-            '      t.enabled = false' \
-            '    }' \
-            '  }' \
-            '}' > "$HOME/.gradle/init.d/disable-lint-vital.gradle"
-          cat "$HOME/.gradle/init.d/disable-lint-vital.gradle"
-
       - name: Créer le fichier .env (Supabase)
         script: |
           cd "$PROJECT_DIR"
@@ -118,6 +103,25 @@ workflows:
         script: |
           cd "$PROJECT_DIR"
           flutter test
+
+      - name: Forcer compileSdk 36 sur les modules Android (plugins)
+        script: |
+          # Plusieurs plugins Flutter (ex. file_picker) sont compilés contre android-34 alors que
+          # flutter_plugin_android_lifecycle exige 36 : le contrôle AAR échoue. Ce script d'initialisation
+          # Gradle aligne les modules bibliothèque sur 36 sans toucher aux fichiers générés par Flutter.
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/force-compile-sdk.gradle" <<'EOF'
+          allprojects {
+            afterEvaluate { p ->
+              if (p.plugins.hasPlugin('com.android.library')) {
+                p.android {
+                  compileSdkVersion 36
+                }
+              }
+            }
+          }
+          EOF
+          echo "Init Gradle installé :"; cat "$HOME/.gradle/init.d/force-compile-sdk.gradle"
 
       - name: Compilation APK Release
         script: |
