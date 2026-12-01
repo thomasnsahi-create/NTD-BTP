@@ -104,24 +104,25 @@ workflows:
           cd "$PROJECT_DIR"
           flutter test
 
-      - name: Forcer compileSdk 36 sur les modules Android (plugins)
+      - name: Corriger la configuration Gradle (compileSdk plugins + lint)
         script: |
-          # Plusieurs plugins Flutter (ex. file_picker) sont compilés contre android-34 alors que
-          # flutter_plugin_android_lifecycle exige 36 : le contrôle AAR échoue. Ce script d'initialisation
-          # Gradle aligne les modules bibliothèque sur 36 sans toucher aux fichiers générés par Flutter.
+          # 1) Plugins (file_picker...) compilés en android-34 alors que flutter_plugin_android_lifecycle exige >= 36.
+          # 2) Crash de lintVitalAnalyzeRelease (image_picker_android) : lint plante sur List.removeLast (API Java 21).
+          # Un init script Gradle s'applique à tous les sous-projets sans toucher aux plugins.
           mkdir -p "$HOME/.gradle/init.d"
-          cat > "$HOME/.gradle/init.d/force-compile-sdk.gradle" <<'EOF'
-          allprojects {
-            afterEvaluate { p ->
-              if (p.plugins.hasPlugin('com.android.library')) {
-                p.android {
-                  compileSdkVersion 36
-                }
+          cat > "$HOME/.gradle/init.d/btp-fix.gradle" <<'GRADLE'
+          gradle.beforeProject { p ->
+            p.afterEvaluate {
+              def ext = p.extensions.findByName("android")
+              if (ext != null && p.name != "app") {
+                try { ext.compileSdkVersion(36) } catch (Throwable t) { println "compileSdk non modifie pour ${p.name}: ${t.message}" }
               }
+              p.tasks.matching { it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze") }.configureEach { enabled = false }
             }
           }
-          EOF
-          echo "Init Gradle installé :"; cat "$HOME/.gradle/init.d/force-compile-sdk.gradle"
+          GRADLE
+          sed -i 's/^          //' "$HOME/.gradle/init.d/btp-fix.gradle"
+          cat "$HOME/.gradle/init.d/btp-fix.gradle"
 
       - name: Compilation APK Release
         script: |
