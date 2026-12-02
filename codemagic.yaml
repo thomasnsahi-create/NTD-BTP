@@ -5,7 +5,7 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       flutter: stable
-      java: 17
+      java: 21
       vars:
         SUPABASE_URL: "https://tdencfjfixgrycsjijqe.supabase.co"
         SUPABASE_ANON_KEY: "sb_publishable_olirDTCYE7ah8GEceJpvGg_sgsojlwh"
@@ -98,31 +98,42 @@ workflows:
           cd "$PROJECT_DIR"
           flutter pub get
 
+      - name: Aligner le niveau d'Android SDK des plugins
+        script: |
+          cd "$PROJECT_DIR"
+          # Certains plugins (ex. file_picker) sont publiés avec un compileSdk inférieur à 36,
+          # alors que leurs dépendances Android exigent 36 : on relève leur compileSdk dans le cache pub.
+          python3 - <<'PY'
+          import json, os, re
+          from urllib.parse import unquote, urlparse
+
+          config = json.load(open('.dart_tool/package_config.json'))
+          fixed = []
+          for pkg in config['packages']:
+              root = pkg['rootUri']
+              if root.startswith('file://'):
+                  path = unquote(urlparse(root).path)
+              else:
+                  path = os.path.normpath(os.path.join('.dart_tool', root))
+              for name in ('build.gradle', 'build.gradle.kts'):
+                  f = os.path.join(path, 'android', name)
+                  if not os.path.isfile(f):
+                      continue
+                  text = open(f, encoding='utf8').read()
+                  def bump(m):
+                      return m.group(1) + '36' if int(m.group(2)) < 36 else m.group(0)
+                  new = re.sub(r'(compileSdk(?:Version)?\s*[= ]\s*)(\d+)', bump, text)
+                  if new != text:
+                      open(f, 'w', encoding='utf8').write(new)
+                      fixed.append(pkg['name'])
+          print('compileSdk relevé à 36 pour :', ', '.join(fixed) if fixed else 'aucun plugin')
+          PY
+
       - name: Tests unitaires
         ignore_failure: true
         script: |
           cd "$PROJECT_DIR"
           flutter test
-
-      - name: Corriger la configuration Gradle (compileSdk plugins + lint)
-        script: |
-          # 1) Plugins (file_picker...) compilés en android-34 alors que flutter_plugin_android_lifecycle exige >= 36.
-          # 2) Crash de lintVitalAnalyzeRelease (image_picker_android) : lint plante sur List.removeLast (API Java 21).
-          # Un init script Gradle s'applique à tous les sous-projets sans toucher aux plugins.
-          mkdir -p "$HOME/.gradle/init.d"
-          cat > "$HOME/.gradle/init.d/btp-fix.gradle" <<'GRADLE'
-          gradle.beforeProject { p ->
-            p.afterEvaluate {
-              def ext = p.extensions.findByName("android")
-              if (ext != null && p.name != "app") {
-                try { ext.compileSdkVersion(36) } catch (Throwable t) { println "compileSdk non modifie pour ${p.name}: ${t.message}" }
-              }
-              p.tasks.matching { it.name.startsWith("lintVital") || it.name.startsWith("lintAnalyze") }.configureEach { enabled = false }
-            }
-          }
-          GRADLE
-          sed -i 's/^          //' "$HOME/.gradle/init.d/btp-fix.gradle"
-          cat "$HOME/.gradle/init.d/btp-fix.gradle"
 
       - name: Compilation APK Release
         script: |
